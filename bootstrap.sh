@@ -1,52 +1,28 @@
-#!/usr/bin/env bash
-# ==============================================================================
-# Bootstrap Entrypoint for zackpelka/Deploy-New-Ubuntu-Server
-# Usage:
-#   Standard Ubuntu:  curl -fsSL https://githubusercontent.com | sudo bash
-#   Raspberry Pi:     curl -fsSL https://githubusercontent.com | sudo bash -s -- --rpi
-#   K8s Worker/Node:  curl -fsSL https://githubusercontent.com | sudo bash -s -- --k8s
-#   RPi + K8s Node:   curl -fsSL https://githubusercontent.com | sudo bash -s -- --rpi --k8s
-# ==============================================================================
+# Deploy-New-Ubuntu-Server
 
-set -euo pipefail
+![Version](https://shields.io)
+![Platform](https://shields.io)
+![Architecture](https://shields.io)
+![Kubernetes](https://shields.io)
+![Security](https://shields.io)
 
-if [[ "${EUID}" -ne 0 ]]; then
-  echo "❌ Please run as root (e.g., sudo bash)"
-  exit 1
-fi
+A single-source-of-truth **Infrastructure-as-Code (IaC)** provisioning and CIS-aligned security hardening script for fresh **Ubuntu Server** deployments. Designed to establish a standardized, auditable baseline across bare-metal nodes, virtual machines, **Raspberry Pi** clusters, and **Kubernetes** (`kubeadm` / K3s) worker and control-plane hosts.
 
-REPO_BASE="https://githubusercontent.com"
-IS_RPI=false
-IS_K8S=false
+---
 
-for arg in "$@"; do
-  case "${arg}" in
-    --rpi) IS_RPI=true ;;
-    --k8s) IS_K8S=true ;;
-    *)
-      echo "❌ Unknown flag: ${arg}"
-      echo "Valid flags: --rpi, --k8s"
-      exit 1
-      ;;
-  esac
-done
+## Table of Contents
+- [Quick Start](#quick-start)
+- [Runtime Flags](#runtime-flags)
+- [Execution Architecture](#execution-architecture)
+- [Security & System Controls](#security--system-controls)
+- [Post-Deployment Verification](#post-deployment-verification)
 
-run_module() {
-  local module_path="$1"
-  echo "================================================================"
-  echo "▶️  Running module: ${module_path}"
-  echo "================================================================"
-  curl -fsSL "${REPO_BASE}/${module_path}" | bash
-}
+---
 
-run_module "base/system-setup.sh"
+## Quick Start
 
-if [[ "${IS_RPI}" == true ]]; then
-  run_module "roles/raspberry-pi.sh"
-fi
+Run as `root` (or via `sudo`) on a fresh Ubuntu Server installation:
 
-if [[ "${IS_K8S}" == true ]]; then
-  run_module "roles/kubernetes-node.sh"
-fi
-
-echo "✅ All requested modules completed successfully!"
+### 1. Standard Ubuntu Server (Base Hardening & Tooling)
+```bash
+curl -fsSL https://githubusercontent.com | sudo bash
