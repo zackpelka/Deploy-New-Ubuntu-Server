@@ -4,6 +4,8 @@ export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 source "$(dirname -- "${BASH_SOURCE[0]}")/../lib/common.sh"
 
 require_root
+start_bootstrap_log
+command -v sshd >/dev/null || die 'OpenSSH server is missing. Run bootstrap.sh first.'
 banner=/etc/ssh/deploy-server-banner
 [[ $(sshd -T | grep '^banner ') == "banner $banner" ]] || die "Run bootstrap.sh first."
 write_config "$banner" 0644 <<'NOTICE'
@@ -77,10 +79,10 @@ LOGO
         esac
         printf '\nOperating system  %s\n' "$PRETTY_NAME"
         printf 'Hostname          %s\n' "$(hostname)"
-        if up_since=$(LC_ALL=C uptime --pretty); then
+        if command -v uptime >/dev/null && up_since=$(LC_ALL=C uptime --pretty); then
           printf 'Uptime            %s\n' "${up_since#up }"
         fi
-        if memory=$(LC_ALL=C free --human --wide | awk '$1 == "Mem:" {
+        if command -v free >/dev/null && memory=$(LC_ALL=C free --human --wide | awk '$1 == "Mem:" {
           printf "%s used / %s total (%s available)", $3, $2, $8
         }') && [ -n "$memory" ]; then
           printf 'Memory            %s\n' "$memory"

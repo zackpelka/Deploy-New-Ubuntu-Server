@@ -23,6 +23,8 @@ while (( $# )); do
 done
 
 require_root
+start_bootstrap_log
+require_commands apt-get dpkg-query
 model=/proc/device-tree/model
 [[ -r $model ]] && grep -aq '^Raspberry Pi' "$model" || die "Raspberry Pi hardware was not detected."
 [[ -r /etc/os-release ]] || die "Cannot identify the operating system."
@@ -34,6 +36,7 @@ esac
 
 packages=(ca-certificates)
 if [[ -n $mdns_cidr ]]; then
+  require_systemd
   require_firewall
   require_cidr "$mdns_cidr"
   packages+=(avahi-daemon)
@@ -51,7 +54,7 @@ else
     die "The upgrade failed. If APT lists required removals, review them with: sudo apt-get --simulate dist-upgrade"
   fi
 fi
-apt-get --no-remove --assume-yes install "${packages[@]}"
+install_missing_packages "${packages[@]}"
 
 if [[ -n $mdns_cidr ]]; then
   systemctl enable --now avahi-daemon
