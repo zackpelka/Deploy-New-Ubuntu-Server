@@ -31,6 +31,7 @@ For a base-only setup, omit the switches. Run `bash deploy.sh --help` to see
 all options. Use a fresh firewall configuration. Existing custom rules are
 additive, so review them before changing the management subnet.
 
+Bootstrap validates the SSH configuration, starts SSH, and enables it at boot.
 SSH allows either a public key or a password for non-root users. The SSH and
 console authentication timeout is five minutes. If you opt into creating
 `snowdene`, bootstrap adds the account to `root`, `wheel`, and `sudo` and asks

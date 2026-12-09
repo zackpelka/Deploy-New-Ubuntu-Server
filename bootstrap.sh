@@ -302,14 +302,17 @@ if ! (
   while read -r key value; do
     grep -Fqx -- "${key,,} $value" <<< "$effective" || exit 1
   done < "$config"
-  systemctl reload ssh
+  systemctl enable --now ssh.service || exit 1
+  systemctl reload ssh.service || exit 1
+  systemctl is-active --quiet ssh.service || exit 1
+  systemctl is-enabled --quiet ssh.service
 ); then
   if $had_config; then
     write_config "$config" 0644 < "$backup"
   else
     rm -f -- "$config"
   fi
-  die "SSH configuration validation or reload failed. The previous file was restored."
+  die "SSH configuration validation or service activation failed. The previous file was restored."
 fi
 
 # Apply the same authentication timeout to system console logins.
