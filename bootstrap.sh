@@ -11,6 +11,8 @@ fi
 [[ $# -eq 2 ]] || die "Usage: sudo bash bootstrap.sh ADMIN_CIDR ADMIN_USER"
 require_root
 start_bootstrap_log
+[[ -r $(dirname -- "${BASH_SOURCE[0]}")/lib/terminal-idle.py ]] \
+  || die "Missing lib/terminal-idle.py. Run bootstrap from the complete repository checkout."
 require_commands apt-get dpkg-query
 require_systemd
 [[ -r /etc/os-release ]] || die "Cannot identify the operating system."
@@ -24,8 +26,16 @@ admin_user=$2
 [[ $admin_user =~ ^[a-zA-Z_][a-zA-Z0-9_-]*$ && $admin_user != root ]] \
   || die "Specify an existing non-root SSH admin user."
 admin_home=$(getent passwd "$admin_user" | cut -d: -f6)
-[[ -n $admin_home && -s $admin_home/.ssh/authorized_keys ]] \
-  || die "Install and test a public key for $admin_user before running this script."
+[[ -n $admin_home ]] || die "The SSH administrator account $admin_user does not exist."
+if [[ ! -s $admin_home/.ssh/authorized_keys ]]; then
+  require_commands passwd
+  if ! password_status=$(LC_ALL=C passwd -S "$admin_user"); then
+    die "Could not verify password status for $admin_user."
+  fi
+  read -r _ password_state _ <<< "$password_status"
+  [[ $password_state == P ]] \
+    || die "Set a usable password or install an SSH public key for $admin_user before continuing."
+fi
 
 hostname_warning='' hostname_success='' hostname_reset='' check_failure=''
 if [[ -t ${bootstrap_terminal_fd:-1} && ${TERM:-dumb} != dumb && -z ${NO_COLOR+x} ]]; then
@@ -71,57 +81,123 @@ timeout 8s ping -c 1 -W 3 google.com \
 check_passed 'Google ping (google.com).'
 
 printf '\n%s\n' '[3/3] Configuring the time service and checking NTP...'
-# A newly touched marker proves that timesyncd synchronized after restarting.
-install_missing_packages systemd-timesyncd \
-  || check_failed 'NTP prerequisite systemd-timesyncd could not be installed.'
-install -d -m 0755 /etc/systemd/timesyncd.conf.d \
-  || check_failed 'The NTP configuration directory could not be created.'
-ntp_config=/etc/systemd/timesyncd.conf.d/60-deploy-server.conf
-ntp_settings=$'[Time]\nNTP=\nNTP=time.nist.gov 0.debian.pool.ntp.org'
-if ! cmp -s -- "$ntp_config" <(printf '%s\n' "$ntp_settings"); then
-  write_config "$ntp_config" 0644 <<< "$ntp_settings" \
-    || check_failed 'The NTP configuration could not be written.'
-fi
-ntp_marker=/run/systemd/timesync/synchronized
-previous_sync=$(stat -c '%y' "$ntp_marker" 2>/dev/null || true)
-systemctl enable systemd-timesyncd.service && systemctl restart systemd-timesyncd.service \
-  || check_failed 'systemd-timesyncd could not be enabled or restarted.'
-ntp_timeout=60
-bar_width=24
-bar_fill='########################'
-bar_empty='------------------------'
-show_countdown=false
-if [[ -t ${bootstrap_terminal_fd:-1} && ${TERM:-dumb} != dumb ]]; then
-  show_countdown=true
+if command -v chronyc >/dev/null &&
+   [[ $(systemctl show --property=LoadState --value chrony.service) == loaded ]]; then
+  printf '%s\n' 'Chrony is installed. Checking synchronization with its configured time sources.'
+  systemctl enable chrony.service && systemctl restart chrony.service \
+    || check_failed 'The existing Chrony service could not be enabled or restarted.'
+  printf '%s\n' 'Waiting up to 60 seconds for Chrony time synchronization...'
+  timeout 60s chronyc waitsync 12 0 0 5 \
+    || check_failed 'Chrony did not synchronize within 60 seconds. Check its configured sources and network access.'
 else
-  printf 'Waiting up to %d seconds for a fresh NTP sync.\n' "$ntp_timeout"
-fi
+  # A newly touched marker proves that timesyncd synchronized after restarting.
+  install_missing_packages systemd-timesyncd \
+    || check_failed 'NTP prerequisite systemd-timesyncd could not be installed.'
+  install -d -m 0755 /etc/systemd/timesyncd.conf.d \
+    || check_failed 'The NTP configuration directory could not be created.'
+  ntp_config=/etc/systemd/timesyncd.conf.d/60-deploy-server.conf
+  ntp_settings=$'[Time]\nNTP=\nNTP=time.nist.gov 0.debian.pool.ntp.org'
+  if ! cmp -s -- "$ntp_config" <(printf '%s\n' "$ntp_settings"); then
+    write_config "$ntp_config" 0644 <<< "$ntp_settings" \
+      || check_failed 'The NTP configuration could not be written.'
+  fi
+  ntp_marker=/run/systemd/timesync/synchronized
+  previous_sync=$(stat -c '%y' "$ntp_marker" 2>/dev/null || true)
+  systemctl enable systemd-timesyncd.service && systemctl restart systemd-timesyncd.service \
+    || check_failed 'systemd-timesyncd could not be enabled or restarted.'
+  ntp_timeout=60
+  bar_width=24
+  bar_fill='########################'
+  bar_empty='------------------------'
+  show_countdown=false
+  if [[ -t ${bootstrap_terminal_fd:-1} && ${TERM:-dumb} != dumb ]]; then
+    show_countdown=true
+  else
+    printf 'Waiting up to %d seconds for a fresh NTP sync.\n' "$ntp_timeout"
+  fi
 
-current_sync=''
-SECONDS=0
-while :; do
-  current_sync=$(stat -c '%y' "$ntp_marker" 2>/dev/null || true)
-  elapsed=$SECONDS
-  if $show_countdown; then
-    remaining=$(( ntp_timeout - (elapsed < ntp_timeout ? elapsed : ntp_timeout) ))
-    filled=$(( (ntp_timeout - remaining) * bar_width / ntp_timeout ))
-    printf '\r%sNTP sync [%s%s] %2ds left%s' "$hostname_warning" \
-      "${bar_fill:0:filled}" "${bar_empty:filled}" "$remaining" "$hostname_reset"
-  fi
-  if [[ -n $current_sync && $current_sync != "$previous_sync" ]] || (( elapsed >= ntp_timeout )); then
-    break
-  fi
-  sleep 1
-done
-if $show_countdown; then printf '\n'; fi
-[[ -n $current_sync && $current_sync != "$previous_sync" ]] \
-  || check_failed 'NTP did not synchronize within 60 seconds. Verify DNS and outbound UDP port 123.'
+  current_sync=''
+  SECONDS=0
+  while :; do
+    current_sync=$(stat -c '%y' "$ntp_marker" 2>/dev/null || true)
+    elapsed=$SECONDS
+    if $show_countdown; then
+      remaining=$(( ntp_timeout - (elapsed < ntp_timeout ? elapsed : ntp_timeout) ))
+      filled=$(( (ntp_timeout - remaining) * bar_width / ntp_timeout ))
+      printf '\r%sNTP sync [%s%s] %2ds left%s' "$hostname_warning" \
+        "${bar_fill:0:filled}" "${bar_empty:filled}" "$remaining" "$hostname_reset"
+    fi
+    if [[ -n $current_sync && $current_sync != "$previous_sync" ]] || (( elapsed >= ntp_timeout )); then
+      break
+    fi
+    sleep 1
+  done
+  if $show_countdown; then printf '\n'; fi
+  [[ -n $current_sync && $current_sync != "$previous_sync" ]] \
+    || check_failed 'NTP did not synchronize within 60 seconds. Verify DNS and outbound UDP port 123.'
+fi
 check_passed 'NTP synchronized after the time service restarted.'
 printf '%s%s%s\n\n' "$hostname_success" 'All network preflight checks passed. Continuing bootstrap.' "$hostname_reset"
 
-install_missing_packages openssh-server ufw python3 ca-certificates procps hostname sudo vim git tmux htop ripgrep jq ncdu
+install_missing_packages openssh-server ufw iproute2 bind9-dnsutils python3 python3-pip ca-certificates procps hostname sudo vim git tmux htop ripgrep jq ncdu \
+  fail2ban python3-systemd rsyslog logrotate
 require_commands sshd ufw python3
 require_cidr "$admin_cidr"
+
+# Enable only a security repository that is present in the machine's APT metadata.
+security_origin=''
+security_label=''
+case ${ID:-} in
+  debian|raspbian) security_origin=Debian; security_label=Debian-Security ;;
+  ubuntu) security_origin=Ubuntu ;;
+esac
+security_codename=${VERSION_CODENAME:-}
+if [[ -n $security_origin && $security_codename =~ ^[a-z][a-z0-9-]*$ ]] &&
+   LC_ALL=C apt-cache policy | awk -v origin="$security_origin" -v label="$security_label" -v release="$security_codename" '
+     /^[[:space:]]+release / {
+       sub(/^[[:space:]]+release /, "")
+       n = split($0, entries, ",")
+       for (key in fields) delete fields[key]
+       for (i = 1; i <= n; i++) {
+         equals = index(entries[i], "=")
+         if (equals) fields[substr(entries[i], 1, equals - 1)] = substr(entries[i], equals + 1)
+       }
+       if (fields["o"] == origin &&
+           (label == "" || fields["l"] == label) &&
+           (fields["n"] == release "-security" || (label != "" && fields["n"] == release))) {
+         found = 1
+       }
+     }
+     END { exit !found }
+   '; then
+  install_missing_packages unattended-upgrades
+  if [[ $security_origin == Debian ]]; then
+    security_patterns=$(printf '    "origin=Debian,label=Debian-Security,codename=%s";\n' \
+      "$security_codename-security" "$security_codename")
+  else
+    security_patterns=$(printf '    "origin=Ubuntu,codename=%s-security";\n' "$security_codename")
+  fi
+  write_config /etc/apt/apt.conf.d/99zz-deploy-security-updates 0644 <<APT_SECURITY
+#clear Unattended-Upgrade::Allowed-Origins;
+#clear Unattended-Upgrade::Origins-Pattern;
+Unattended-Upgrade::Origins-Pattern {
+$security_patterns
+};
+Unattended-Upgrade::Automatic-Reboot "false";
+APT_SECURITY
+  if ! security_plan=$(unattended-upgrade --dry-run --debug 2>&1); then
+    printf '%s\n' "$security_plan" >&2
+    die "Automatic security updates did not pass the dry run."
+  fi
+  write_config /etc/apt/apt.conf.d/99zz-deploy-periodic-updates 0644 <<'APT_PERIODIC'
+APT::Periodic::Update-Package-Lists "1";
+APT::Periodic::Unattended-Upgrade "1";
+APT_PERIODIC
+  systemctl enable --now apt-daily.timer apt-daily-upgrade.timer
+  printf '%s\n' "Automatic security updates enabled for $security_origin $security_codename. Automatic reboots are disabled."
+else
+  printf '%s\n' 'Warning: no supported security repository was found in APT. Bootstrap skipped enabling automatic security updates.' >&2
+fi
 
 current_hostname=$(hostname)
 printf 'Current hostname  %s\n' "$current_hostname"
@@ -145,6 +221,31 @@ if [[ -t 0 ]]; then
   fi
 fi
 
+if [[ -t 0 ]]; then
+  printf '%s\n' 'Optional local administrator: snowdene (root, wheel, sudo).'
+  printf '%s\n' 'Selecting yes sets a temporary password, including for an existing local snowdene account.'
+  if read -r -p 'Configure snowdene now? [y/N] ' configure_snowdene &&
+     [[ ${configure_snowdene,,} == y || ${configure_snowdene,,} == yes ]]; then
+    require_commands getent useradd groupadd usermod passwd chage
+    snowdene_entry=$(getent -s files passwd snowdene || true)
+    if [[ -n $snowdene_entry ]]; then
+      IFS=: read -r _ _ snowdene_uid _ <<< "$snowdene_entry"
+      [[ $snowdene_uid != 0 ]] || die "Refusing to change credentials for a UID 0 account."
+    elif getent passwd snowdene >/dev/null; then
+      die "The name snowdene already belongs to a non-local account."
+    else
+      useradd --create-home --shell /bin/bash snowdene
+    fi
+    getent group wheel >/dev/null || groupadd --system wheel
+    printf '%s\n' 'Set the temporary password. snowdene must replace it at first login.'
+    passwd snowdene || die "Could not set the temporary password for snowdene."
+    chage --lastday 0 --maxdays -1 snowdene
+    usermod --append --groups root,wheel,sudo snowdene
+    id snowdene
+    printf '%s\n' 'Local administrator snowdene is configured. Use the console for the first password change.'
+  fi
+fi
+
 # Validate the current configuration and restrict this baseline to standard SSH.
 install -d -m 0755 /run/sshd /etc/ssh/sshd_config.d
 sshd -t
@@ -158,8 +259,13 @@ if [[ -n ${SSH_CONNECTION:-} ]]; then
 fi
 
 banner=/etc/ssh/deploy-server-banner
-if [[ ! -e $banner ]]; then
-  write_config "$banner" 0644 </dev/null
+if [[ ! -s $banner ]]; then
+  write_config "$banner" 0644 <<'NOTICE'
+AUTHORIZED USE ONLY
+
+All login attempts are logged. Unauthorized access is prohibited.
+Repeated failed attempts may result in a temporary block.
+NOTICE
 fi
 
 config=/etc/ssh/sshd_config.d/00-deploy-server.conf
@@ -172,10 +278,11 @@ fi
 trap 'status=$?; rm -f -- "$backup" || true; finish_bootstrap_log "$status"' EXIT
 write_config "$config" 0644 <<'SSH'
 PermitRootLogin no
-PasswordAuthentication no
+LoginGraceTime 300
+PasswordAuthentication yes
 KbdInteractiveAuthentication no
 PubkeyAuthentication yes
-AuthenticationMethods publickey
+AuthenticationMethods any
 PermitEmptyPasswords no
 X11Forwarding no
 DisableForwarding yes
@@ -204,6 +311,20 @@ if ! (
   die "SSH configuration validation or reload failed. The previous file was restored."
 fi
 
+# Apply the same authentication timeout to system console logins.
+login_defs=/etc/login.defs
+login_defs_updated=$(awk '
+  $1 == "LOGIN_TIMEOUT" {
+    if (!seen++) print "LOGIN_TIMEOUT 300"
+    next
+  }
+  { print }
+  END { if (!seen) print "LOGIN_TIMEOUT 300" }
+' "$login_defs")
+if ! cmp -s -- "$login_defs" <(printf '%s\n' "$login_defs_updated"); then
+  write_config "$login_defs" "$(stat -c '%a' -- "$login_defs")" <<< "$login_defs_updated"
+fi
+
 ufw insert 1 allow in proto tcp from "$admin_cidr" to any port 22 comment 'Managed SSH'
 ufw default deny incoming
 ufw default deny routed
@@ -211,4 +332,146 @@ ufw default allow outgoing
 ufw logging low
 ufw --force enable
 ufw status verbose
+
+# Start the idle guard only for interactive Bash logins on a text terminal.
+install -d -m 0755 /usr/local/lib/deploy-server
+install -m 0644 -- "$(dirname -- "${BASH_SOURCE[0]}")/lib/terminal-idle.py" \
+  /usr/local/lib/deploy-server/terminal-idle.py
+write_config /etc/profile.d/10-deploy-terminal-idle.sh 0644 <<'IDLE_PROFILE'
+if [ -n "${BASH_VERSION:-}" ] && [ -z "${DEPLOY_TERMINAL_IDLE_ACTIVE:-}" ]; then
+    case $- in
+        *i*)
+            if [ -t 0 ] && [ -t 1 ] && shopt -q login_shell &&
+               { [ -n "${SSH_TTY:-}" ] || { [ -z "${DISPLAY:-}" ] && [ -z "${WAYLAND_DISPLAY:-}" ]; }; }; then
+                exec /usr/bin/python3 /usr/local/lib/deploy-server/terminal-idle.py
+            fi
+            ;;
+    esac
+fi
+IDLE_PROFILE
+
+# Keep machine-readable timestamps in a dedicated SSH log for local SIEM collectors.
+write_config /etc/rsyslog.d/35-deploy-ssh-audit.conf 0644 <<'RSYSLOG'
+if ($programname startswith 'sshd') then {
+    action(type="omfile" file="/var/log/deploy-ssh-auth.log"
+           fileCreateMode="0640" fileOwner="root" fileGroup="adm"
+           template="RSYSLOG_FileFormat")
+}
+RSYSLOG
+
+install -d -m 0755 /etc/fail2ban/fail2ban.d /etc/fail2ban/jail.d
+write_config /etc/fail2ban/fail2ban.d/90-deploy-logging.local 0644 <<'FAIL2BAN'
+[Definition]
+loglevel = INFO
+logtarget = /var/log/deploy-fail2ban.log
+FAIL2BAN
+write_config /etc/fail2ban/jail.d/90-deploy-sshd.local 0644 <<'JAIL'
+[sshd]
+enabled = true
+backend = systemd
+port = ssh
+banaction = ufw[add="insert 1"]
+maxretry = 5
+findtime = 10m
+bantime = 1h
+JAIL
+
+# Pre-create the files with collector-friendly permissions, without truncating them.
+for audit_log in /var/log/deploy-ssh-auth.log /var/log/deploy-fail2ban.log; do
+  [[ ! -L $audit_log && ( ! -e $audit_log || -f $audit_log ) ]] \
+    || die "Expected a regular audit log file at $audit_log."
+  if [[ ! -e $audit_log ]]; then
+    install -o root -g adm -m 0640 /dev/null "$audit_log"
+  fi
+done
+
+write_config /etc/logrotate.d/deploy-ssh-audit 0644 <<'ROTATE'
+/var/log/deploy-ssh-auth.log {
+    daily
+    rotate 14
+    missingok
+    notifempty
+    compress
+    delaycompress
+    create 0640 root adm
+    postrotate
+        /usr/bin/systemctl kill --signal=HUP rsyslog.service
+    endscript
+}
+
+/var/log/deploy-fail2ban.log {
+    daily
+    rotate 14
+    missingok
+    notifempty
+    compress
+    delaycompress
+    create 0640 root adm
+    postrotate
+        /usr/bin/fail2ban-client flushlogs >/dev/null
+    endscript
+}
+ROTATE
+
+# Add the requested boot-time rootkit scan alongside the package schedule.
+if [[ ! -x /usr/sbin/chkrootkit || ! -x /usr/sbin/cron ]]; then
+  apt-get --no-remove --no-install-recommends --assume-yes install chkrootkit cron
+fi
+write_config /etc/cron.d/deploy-chkrootkit-boot 0644 <<'ROOTKIT_CRON'
+@reboot root /usr/bin/systemd-cat -t chkrootkit-boot /usr/sbin/chkrootkit
+ROOTKIT_CRON
+systemctl enable --now cron.service
+
+rsyslogd -N1
+fail2ban-client -t
+if ! rotation_plan=$(logrotate --debug /etc/logrotate.conf 2>&1); then
+  printf '%s\n' "$rotation_plan" >&2
+  die "The logrotate configuration did not pass validation."
+fi
+systemctl enable rsyslog.service fail2ban.service
+systemctl restart rsyslog.service fail2ban.service
+systemctl enable --now logrotate.timer
+fail2ban-client status sshd
+
+# Verify that events actually reach the local collection file.
+audit_probe="bootstrap SSH audit pipeline check ($$, $(date -Is))"
+logger -p authpriv.notice -t sshd-bootstrap -- "$audit_probe"
+for (( audit_attempt = 1; audit_attempt <= 5; audit_attempt++ )); do
+  if grep -Fq -- "$audit_probe" /var/log/deploy-ssh-auth.log; then break; fi
+  sleep 1
+done
+grep -Fq -- "$audit_probe" /var/log/deploy-ssh-auth.log \
+  || die 'rsyslog did not write the SSH audit test event. Check journald forwarding and rsyslog.'
+printf '%s\n' 'SSH audit log: /var/log/deploy-ssh-auth.log' \
+  'Fail2ban audit log: /var/log/deploy-fail2ban.log'
+# Set an interactive default, then place it after per-user Bash aliases.
+write_config /etc/profile.d/90-deploy-ls-alias.sh 0644 <<'LS_PROFILE'
+if [ -n "${BASH_VERSION:-}" ]; then
+    case $- in *i*) alias ls='ls -l' ;; esac
+fi
+LS_PROFILE
+
+ls_alias="case \$- in *i*) alias ls='ls -l' ;; esac # deploy-server ls alias"
+if ! grep -Fqx -- "$ls_alias" /etc/skel/.bashrc 2>/dev/null; then
+  printf '\n%s\n' "$ls_alias" >> /etc/skel/.bashrc
+fi
+
+while IFS=: read -r profile_user _ _ _ _ profile_home profile_shell; do
+  [[ $profile_shell == */bash && $profile_home == /* && -d $profile_home ]] || continue
+  if ! runuser -u "$profile_user" -- /bin/bash -s -- "$profile_home" "$ls_alias" <<'USER_ALIAS'
+set -e
+bashrc=$1/.bashrc
+line=$2
+if [[ -L $bashrc ]]; then
+  exit 1
+fi
+if ! grep -Fqx -- "$line" "$bashrc" 2>/dev/null; then
+  printf '\n%s\n' "$line" >> "$bashrc"
+fi
+USER_ALIAS
+  then
+    printf 'Warning: could not update .bashrc for %s. The system login alias is still available.\n' "$profile_user" >&2
+  fi
+done < /etc/passwd
+
 printf '%s\n' "Keep this session open until a second SSH login succeeds."

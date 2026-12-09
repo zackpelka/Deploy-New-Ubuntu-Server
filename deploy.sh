@@ -9,6 +9,7 @@ usage() {
 Usage: sudo bash deploy.sh ADMIN_CIDR ADMIN_USER [options]
 
   --motd                                  Install the custom login display
+  --matrix-lock                           Set up Matrix locking for the admin X11 desktop
   --rpi                                   Update Raspberry Pi packages
   --rpi-mdns LAN_CIDR                      Enable Pi mDNS (implies --rpi)
   --k8s-worker CONTROL_PLANE_CIDR          Add worker firewall rules
@@ -31,12 +32,14 @@ admin_user=$2
 shift 2
 
 motd=false
+matrix_lock=false
 pi=false
 pi_args=()
 k8s_args=()
 while (( $# )); do
   case $1 in
     --motd) motd=true; shift ;;
+    --matrix-lock) matrix_lock=true; shift ;;
     --rpi) pi=true; shift ;;
     --rpi-mdns)
       [[ $# -ge 2 && $2 != -* ]] || die "Supply a LAN CIDR after --rpi-mdns."
@@ -78,4 +81,18 @@ if (( ${#k8s_args[@]} )); then
 fi
 if $motd; then
   bash "$repo_dir/addons/custom-linux-motd-login.sh"
+fi
+if $matrix_lock; then
+  if [[ ! -r $repo_dir/addons/matrix-lock.sh ]]; then
+    bootstrap_error='Optional Matrix desktop add-on is missing; provisioning continued.'
+    append_bootstrap_error 1 || true
+    printf 'Warning: %s\n' "$bootstrap_error" >&2
+  elif bash "$repo_dir/addons/matrix-lock.sh" "$admin_user"; then
+    :
+  else
+    matrix_status=$?
+    bootstrap_error="Optional Matrix desktop add-on failed (exit $matrix_status); provisioning continued."
+    append_bootstrap_error "$matrix_status" || true
+    printf 'Warning: %s\n' "$bootstrap_error" >&2
+  fi
 fi

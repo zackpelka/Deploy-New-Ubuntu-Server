@@ -1,31 +1,46 @@
 # Deploy New Ubuntu Server
 
-Bash provisioning for a fresh Debian-family server with systemd. The baseline
-installs missing packages through APT and leaves already installed baseline
-packages alone. Start from a
-console or keep your current SSH session open. Install and test an Ed25519 or
-RSA-SHA2 public key for a non-root administrator before applying the baseline.
+One command provisions a fresh Debian-family server. Add switches only for
+the features you want.
 
-```bash
-sudo --preserve-env=SSH_CONNECTION bash deploy.sh 192.168.1.0/24 myadmin
-```
+## First run on a Raspberry Pi
 
-Replace the example subnet and user with your own. The base allows inbound
-TCP 22 from that management network, denies other inbound and forwarded
-traffic by default, and allows outbound traffic for APT and other clients.
-It enables low-volume UFW logging. Use a fresh firewall configuration.
-Existing custom UFW rules are additive, so review them before rerunning with
-a different management subnet.
+1. Copy this entire folder to the Pi and open a terminal in it. Start with a
+   working non-root administrator account that can use sudo. Use the Pi's
+   local console if available. If using SSH, keep the current session open.
+2. Run the non-provisioning smoke tests:
 
-SSH uses OpenSSH's SSHv2-only implementation, public-key authentication, and
-explicit algorithm allowlists. The base validates the effective configuration
-before reloading SSH. Confirm a second login before closing the first session.
+   ```bash
+   bash tests/smoke.sh
+   ```
+
+3. If the tests pass, run the baseline, Pi updates, and login display:
+
+   ```bash
+   sudo --preserve-env=SSH_CONNECTION bash deploy.sh 192.168.1.0/24 myadmin --rpi --motd
+   ```
+
+   Replace `192.168.1.0/24` with your management subnet and `myadmin` with your
+   existing administrator account. UFW allows SSH from that subnet, so use
+   the subnet that contains the machine you connect from. Press Enter to skip
+   the optional hostname and `snowdene` prompts.
+4. Confirm you can open a second SSH login before closing the original
+   session. Review the completion box and `/var/log/Initial_Bootstrap.log`.
+
+For a base-only setup, omit the switches. Run `bash deploy.sh --help` to see
+all options. Use a fresh firewall configuration. Existing custom rules are
+additive, so review them before changing the management subnet.
+
+SSH allows either a public key or a password for non-root users. The SSH and
+console authentication timeout is five minutes. If you opt into creating
+`snowdene`, bootstrap adds the account to `root`, `wheel`, and `sudo` and asks
+for a temporary password to change at the first console login.
 
 ## Optional add-ons
 
 Run one command from the repository checkout. Without switches it runs only
 the baseline. Add switches for the features you need. It runs the baseline
-first, followed by the selected add-ons, and stops if any step fails.
+first, followed by the selected add-ons. Required steps stop on failure. The optional Matrix add-on logs a failure and lets deployment continue.
 
 ```bash
 sudo --preserve-env=SSH_CONNECTION bash deploy.sh 192.168.1.0/24 myadmin --rpi --motd
@@ -56,7 +71,51 @@ rules. The add-ons can also be run separately.
   hostname and uptime display. Review the notice for your site's actual
   logging practices and legal requirements.
 
+- Use `--matrix-lock` for an existing X11 desktop. It adds the Matrix animation
+  and locks the admin desktop after one idle hour. If input remains idle for
+  24 hours, the X11 session is terminated when managed by logind. An add-on
+  failure is logged and does not fail the overall deployment.
+  Use `sudo bash addons/matrix-lock.sh DESKTOP_USER` to configure another user.
+  The first run backs up any existing `.xscreensaver` preferences, and the lock
+  starts at the next X11 login. This add-on does not start under Wayland.
+
 The recovered historical script is stored in `legacy/system-setup.sh`.
+
+Bootstrap keeps an installed Chrony service and verifies it can synchronize.
+On hosts without Chrony it installs and configures systemd-timesyncd.
+
+## Automatic security updates
+
+Bootstrap looks for a configured, release-matching Debian Security or Ubuntu
+security repository before enabling daily APT refreshes and unattended
+security updates. It validates the policy with a dry run and disables
+automatic reboots. On Raspberry Pi OS this covers any matching Debian
+Security repository. Raspberry Pi and Raspbian repositories without a
+separate security pocket stay on the `--rpi` package-update path.
+
+## SSH audit and Fail2ban
+
+SSH shows a notice before authentication. Fail2ban monitors the SSH journal
+and applies a one-hour UFW ban after five matched failures in ten minutes.
+For a file-based SIEM collector, use `/var/log/deploy-ssh-auth.log` and
+`/var/log/deploy-fail2ban.log`. No forwarding destination is configured.
+Both logs use `root:adm` and `0640`. Logrotate checks them daily, keeps up
+to 14 rotations, and gzips older archives after a one-cycle delay.
+
+Interactive Bash uses `ls` as an alias for `ls -l`. Bootstrap sets it for existing Bash accounts and in `/etc/skel` for new users.
+
+## Boot-time rootkit scan
+
+Bootstrap installs `chkrootkit` and schedules a root-owned cron job at boot.
+Review scan output with `sudo journalctl -b -t chkrootkit-boot`.
+
+## Idle text terminals
+
+Interactive Bash logins on a text console or over SSH warn after one hour
+without keyboard input. Press any key during the ten-second countdown to
+cancel logout. Otherwise the login shell is closed, including its active
+terminal. Graphical terminal windows and noninteractive SSH commands are
+excluded.
 
 ## Provisioning errors
 

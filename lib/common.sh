@@ -203,7 +203,7 @@ install_missing_packages() {
     fi
   done
   if (( ${#missing[@]} )); then
-    apt-get --no-remove --assume-yes install "${missing[@]}"
+    apt-get -o DPkg::Lock::Timeout=60 --no-remove --assume-yes install "${missing[@]}"
   fi
 }
 

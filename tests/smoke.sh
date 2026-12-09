@@ -14,15 +14,17 @@ cp -- "$repo/deploy.sh" "$sandbox/deploy.sh"
 cat > "$sandbox/lib/common.sh" <<'STUB'
 require_root() { :; }
 start_bootstrap_log() { :; }
+append_bootstrap_error() { printf 'logged: %s\n' "$bootstrap_error" >&2; }
 die() { printf '%s\n' "$*" >&2; exit 1; }
 STUB
 
-for script in bootstrap.sh addons/RaspberryPi.sh addons/kubernetes.sh addons/custom-linux-motd-login.sh; do
+for script in bootstrap.sh addons/RaspberryPi.sh addons/kubernetes.sh addons/custom-linux-motd-login.sh addons/matrix-lock.sh; do
   cat > "$sandbox/$script" <<'STUB'
 printf '%s|%s\n' "${0##*/}" "$*"
-if [[ ${0##*/} == bootstrap.sh ]]; then
-  exit "${STUB_BOOTSTRAP_STATUS:-0}"
-fi
+case ${0##*/} in
+  bootstrap.sh) exit "${STUB_BOOTSTRAP_STATUS:-0}" ;;
+  matrix-lock.sh) exit "${STUB_MATRIX_STATUS:-0}" ;;
+esac
 STUB
 done
 
@@ -37,6 +39,7 @@ expect_failure() {
 }
 
 [[ $(launch) == 'bootstrap.sh|192.0.2.0/24 myadmin' ]]
+[[ $(launch --matrix-lock) == $'bootstrap.sh|192.0.2.0/24 myadmin\nmatrix-lock.sh|myadmin' ]]
 expected=$'bootstrap.sh|192.0.2.0/24 myadmin\nRaspberryPi.sh|--mdns 192.0.2.0/24\nkubernetes.sh|worker 198.51.100.0/24\ncustom-linux-motd-login.sh|'
 [[ $(launch --motd --rpi-mdns 192.0.2.0/24 --k8s-worker 198.51.100.0/24) == "$expected" ]]
 expected=$'bootstrap.sh|192.0.2.0/24 myadmin\nkubernetes.sh|control-plane 198.51.100.0/24 203.0.113.0/24'
@@ -54,6 +57,13 @@ rm -- "$sandbox/addons/RaspberryPi.sh"
 expect_failure "$sandbox/result" launch --rpi
 grep -Fq 'Missing script: addons/RaspberryPi.sh' "$sandbox/result"
 ! grep -Fq 'bootstrap.sh|' "$sandbox/result" || exit 1
+STUB_MATRIX_STATUS=7 launch --matrix-lock > "$sandbox/result" 2>&1
+grep -Fq 'logged: Optional Matrix desktop add-on failed (exit 7)' "$sandbox/result"
+rm -- "$sandbox/addons/matrix-lock.sh"
+launch --matrix-lock > "$sandbox/result" 2>&1
+grep -Fq 'logged: Optional Matrix desktop add-on is missing' "$sandbox/result"
+python3 -c 'import pathlib, sys; p = pathlib.Path(sys.argv[1]); compile(p.read_bytes(), str(p), "exec")' \
+  "$repo/lib/terminal-idle.py"
 printf '%s\n' 'PASS: launcher order, arguments, and failure handling'
 
 # Exercise real logging with a temporary destination and no privileged chown.
@@ -102,6 +112,6 @@ printf '%s\n' 'PASS: error-only and verbose logging'
   apt-get() { printf '%s\n' "$*"; }
   [[ -z $(install_missing_packages installed-example) ]]
   [[ $(install_missing_packages installed-example missing-example partial-example) == \
-    '--no-remove --assume-yes install missing-example partial-example' ]]
+    '-o DPkg::Lock::Timeout=60 --no-remove --assume-yes install missing-example partial-example' ]]
 )
 printf '%s\n' 'PASS: only missing or incomplete packages are sent to APT'
