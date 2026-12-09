@@ -99,10 +99,23 @@ SSH shows a notice before authentication. Fail2ban monitors the SSH journal
 and applies a one-hour UFW ban after five matched failures in ten minutes.
 For a file-based SIEM collector, use `/var/log/deploy-ssh-auth.log` and
 `/var/log/deploy-fail2ban.log`. No forwarding destination is configured.
-Both logs use `root:adm` and `0640`. Logrotate checks them daily, keeps up
-to 14 rotations, and gzips older archives after a one-cycle delay.
+Both logs use `root:adm` and `0640`.
 
-Interactive Bash uses `ls` as an alias for `ls -l`. Bootstrap sets it for existing Bash accounts and in `/etc/skel` for new users.
+## Log archives and retention
+
+The logrotate timer rotates the two audit logs and `Initial_Bootstrap.log`
+daily, appending a date to each closed file. A daily cron job bundles closed
+Monday–Sunday weeks into gzip archives under `/var/log/deploy-archive/weekly`.
+After a month ends, it combines the weekly archives whose Sundays fall in
+that month under `/var/log/deploy-archive/monthly`. After each calendar year ends,
+it bundles that year's monthly archives into `/var/log/deploy-archive/yearly/YYYY.tar.gz`.
+
+The archiver verifies the replacement archive before removing copies it
+consolidated. Yearly archives are kept indefinitely until an approved
+retention policy is configured. Other services keep their own logrotate
+rules. There is no wildcard rotation or deletion under `/var/log`.
+
+Interactive Bash gets a two-line Kali-style prompt and the `ls -l` default. Bootstrap applies both to existing local Bash accounts and in `/etc/skel` for new users.
 
 ## Boot-time rootkit scan
 

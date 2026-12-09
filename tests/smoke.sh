@@ -115,3 +115,5 @@ printf '%s\n' 'PASS: error-only and verbose logging'
     '-o DPkg::Lock::Timeout=60 --no-remove --assume-yes install missing-example partial-example' ]]
 )
 printf '%s\n' 'PASS: only missing or incomplete packages are sent to APT'
+
+python3 "$repo/tests/log-archive-test.py"

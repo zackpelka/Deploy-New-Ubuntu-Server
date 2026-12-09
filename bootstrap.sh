@@ -11,8 +11,9 @@ fi
 [[ $# -eq 2 ]] || die "Usage: sudo bash bootstrap.sh ADMIN_CIDR ADMIN_USER"
 require_root
 start_bootstrap_log
-[[ -r $(dirname -- "${BASH_SOURCE[0]}")/lib/terminal-idle.py ]] \
-  || die "Missing lib/terminal-idle.py. Run bootstrap from the complete repository checkout."
+[[ -r $(dirname -- "${BASH_SOURCE[0]}")/lib/terminal-idle.py &&
+   -r $(dirname -- "${BASH_SOURCE[0]}")/lib/log-archive.py ]] \
+  || die "Missing a provisioning helper in lib/. Run bootstrap from the complete repository checkout."
 require_commands apt-get dpkg-query
 require_systemd
 [[ -r /etc/os-release ]] || die "Cannot identify the operating system."
@@ -388,11 +389,13 @@ done
 write_config /etc/logrotate.d/deploy-ssh-audit 0644 <<'ROTATE'
 /var/log/deploy-ssh-auth.log {
     daily
-    rotate 14
+    rotate -1
+    dateext
+    dateformat -%Y%m%d
+    dateyesterday
     missingok
     notifempty
-    compress
-    delaycompress
+    nocompress
     create 0640 root adm
     postrotate
         /usr/bin/systemctl kill --signal=HUP rsyslog.service
@@ -401,15 +404,28 @@ write_config /etc/logrotate.d/deploy-ssh-audit 0644 <<'ROTATE'
 
 /var/log/deploy-fail2ban.log {
     daily
-    rotate 14
+    rotate -1
+    dateext
+    dateformat -%Y%m%d
+    dateyesterday
     missingok
     notifempty
-    compress
-    delaycompress
+    nocompress
     create 0640 root adm
     postrotate
         /usr/bin/fail2ban-client flushlogs >/dev/null
     endscript
+}
+/var/log/Initial_Bootstrap.log {
+    daily
+    rotate -1
+    dateext
+    dateformat -%Y%m%d
+    dateyesterday
+    missingok
+    notifempty
+    nocompress
+    create
 }
 ROTATE
 
@@ -420,6 +436,12 @@ fi
 write_config /etc/cron.d/deploy-chkrootkit-boot 0644 <<'ROOTKIT_CRON'
 @reboot root /usr/bin/systemd-cat -t chkrootkit-boot /usr/sbin/chkrootkit
 ROOTKIT_CRON
+install -d -m 0700 /var/log/deploy-archive
+install -m 0644 -- "$(dirname -- "${BASH_SOURCE[0]}")/lib/log-archive.py" \
+  /usr/local/lib/deploy-server/log-archive.py
+write_config /etc/cron.d/deploy-log-archive 0644 <<'ARCHIVE_CRON'
+17 4 * * * root /usr/bin/flock -n /run/deploy-log-archive.lock /usr/bin/systemd-cat -t deploy-log-archive /usr/bin/python3 /usr/local/lib/deploy-server/log-archive.py
+ARCHIVE_CRON
 systemctl enable --now cron.service
 
 rsyslogd -N1
@@ -444,21 +466,30 @@ grep -Fq -- "$audit_probe" /var/log/deploy-ssh-auth.log \
   || die 'rsyslog did not write the SSH audit test event. Check journald forwarding and rsyslog.'
 printf '%s\n' 'SSH audit log: /var/log/deploy-ssh-auth.log' \
   'Fail2ban audit log: /var/log/deploy-fail2ban.log'
-# Set an interactive default, then place it after per-user Bash aliases.
-write_config /etc/profile.d/90-deploy-ls-alias.sh 0644 <<'LS_PROFILE'
+# Apply the shared interactive settings after any per-user Bash defaults.
+write_config /etc/profile.d/90-deploy-bash-defaults.sh 0644 <<'BASH_DEFAULTS'
 if [ -n "${BASH_VERSION:-}" ]; then
-    case $- in *i*) alias ls='ls -l' ;; esac
+    case $- in
+        *i*)
+            alias ls='ls -l'
+            if [ "${TERM:-dumb}" = dumb ] || [ "${NO_COLOR+x}" = x ]; then
+                PS1='(\u@\h)-[\w]\n\$ '
+            else
+                PS1='\[\e[1;36m\]┌──(\[\e[1;34m\]\u㉿\h\[\e[1;36m\])-\[\e[1;37m\][\w]\n\[\e[1;36m\]└─\[\e[1;34m\]\$\[\e[0m\] '
+            fi
+            ;;
+    esac
 fi
-LS_PROFILE
+BASH_DEFAULTS
 
-ls_alias="case \$- in *i*) alias ls='ls -l' ;; esac # deploy-server ls alias"
-if ! grep -Fqx -- "$ls_alias" /etc/skel/.bashrc 2>/dev/null; then
-  printf '\n%s\n' "$ls_alias" >> /etc/skel/.bashrc
+bash_defaults='. /etc/profile.d/90-deploy-bash-defaults.sh # deploy-server Bash defaults'
+if ! grep -Fqx -- "$bash_defaults" /etc/skel/.bashrc 2>/dev/null; then
+  printf '\n%s\n' "$bash_defaults" >> /etc/skel/.bashrc
 fi
 
 while IFS=: read -r profile_user _ _ _ _ profile_home profile_shell; do
   [[ $profile_shell == */bash && $profile_home == /* && -d $profile_home ]] || continue
-  if ! runuser -u "$profile_user" -- /bin/bash -s -- "$profile_home" "$ls_alias" <<'USER_ALIAS'
+  if ! runuser -u "$profile_user" -- /bin/bash -s -- "$profile_home" "$bash_defaults" <<'USER_ALIAS'
 set -e
 bashrc=$1/.bashrc
 line=$2
@@ -470,7 +501,7 @@ if ! grep -Fqx -- "$line" "$bashrc" 2>/dev/null; then
 fi
 USER_ALIAS
   then
-    printf 'Warning: could not update .bashrc for %s. The system login alias is still available.\n' "$profile_user" >&2
+    printf 'Warning: could not update .bashrc for %s. The system login defaults are still available.\n' "$profile_user" >&2
   fi
 done < /etc/passwd
 
